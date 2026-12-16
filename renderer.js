@@ -5,9 +5,9 @@ const INLINE_MAX_BYTES = 14 * 1024 * 1024;
 const LED_SEGMENTS = 18;
 
 const SUPPORTED_MIME_BY_EXT = {
-  mp3: "audio/mpeg",
+  mp3: "audio/mp3",
   wav: "audio/wav",
-  m4a: "audio/mp4",
+  m4a: "audio/m4a",
   aac: "audio/aac",
   ogg: "audio/ogg",
   flac: "audio/flac",
@@ -399,13 +399,21 @@ function csvEscape(value) {
   return str;
 }
 
+function normalizeGeminiMimeType(mime) {
+  const lower = String(mime || "").toLowerCase().trim();
+  if (lower === "audio/mpeg" || lower === "audio/x-mpeg") return "audio/mp3";
+  if (lower === "audio/x-m4a" || lower === "audio/mp4") return "audio/m4a";
+  if (lower === "audio/x-wav" || lower === "audio/wave") return "audio/wav";
+  return lower;
+}
+
 function resolveMimeType(file) {
   const ext = (file.name.split(".").pop() || "").toLowerCase();
   if (SUPPORTED_MIME_BY_EXT[ext]) {
     return SUPPORTED_MIME_BY_EXT[ext];
   }
   if (file.type && (file.type.startsWith("audio/") || file.type.startsWith("video/"))) {
-    return file.type;
+    return normalizeGeminiMimeType(file.type);
   }
   throw new Error(
     "Formato não suportado. Envie um arquivo de áudio ou vídeo (MP3, WAV, M4A, AAC, OGG, FLAC, MP4, MOV, MKV ou WEBM)."
@@ -480,7 +488,7 @@ function extractOutputTextFromInteraction(interaction) {
 async function uploadFileToGemini(apiKey, file, mimeType) {
   loadingDetail.textContent = "Enviando arquivo grande para a Gemini Files API...";
 
-  const startRes = await fetch(`${GEMINI_API_BASE}/upload/v1beta/files`, {
+  const startRes = await fetch(`${GEMINI_API_BASE}/upload/v1/files`, {
     method: "POST",
     headers: {
       "x-goog-api-key": apiKey,
@@ -534,7 +542,7 @@ async function uploadFileToGemini(apiKey, file, mimeType) {
     loadingDetail.textContent = "Processando mídia na nuvem do Gemini...";
     await new Promise((r) => setTimeout(r, 2500));
 
-    const pollRes = await fetch(`${GEMINI_API_BASE}/v1beta/${fileMeta.name}`, {
+    const pollRes = await fetch(`${GEMINI_API_BASE}/v1/${fileMeta.name}`, {
       headers: { "x-goog-api-key": apiKey },
     });
     const pollData = await pollRes.json().catch(() => ({}));
@@ -550,7 +558,7 @@ async function uploadFileToGemini(apiKey, file, mimeType) {
 async function deleteGeminiFile(apiKey, fileName) {
   if (!fileName) return;
   try {
-    await fetch(`${GEMINI_API_BASE}/v1beta/${fileName}`, {
+    await fetch(`${GEMINI_API_BASE}/v1/${fileName}`, {
       method: "DELETE",
       headers: { "x-goog-api-key": apiKey },
     });
@@ -658,18 +666,17 @@ async function analyzeAudio() {
       mediaPart = {
         type: mediaType,
         uri: uploaded.uri,
-        mime_type: uploaded.mimeType || mimeType,
+        mime_type: normalizeGeminiMimeType(uploaded.mimeType || mimeType),
       };
     }
 
     loadingDetail.textContent = "Ouvindo e marcando os horários exatos (MM:SS)...";
 
-    const response = await fetch(`${GEMINI_API_BASE}/v1beta/interactions`, {
+    const response = await fetch(`${GEMINI_API_BASE}/v1/interactions`, {
       method: "POST",
       headers: {
         "x-goog-api-key": apiKey,
         "Content-Type": "application/json",
-        "Api-Revision": "2026-05-20",
       },
       body: JSON.stringify({
         model: GEMINI_MODEL,
