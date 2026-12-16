@@ -1,10 +1,78 @@
-const API_BASE_URL = "http://localhost:8000";
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
+const GEMINI_MODEL = "gemini-4-hydrogen";
+const API_KEY_STORAGE = "audio_highlights_gemini_api_key";
+const INLINE_MAX_BYTES = 14 * 1024 * 1024; // 14 MB (~18.7 MB em base64, abaixo do limite de 20 MB)
+
+const SUPPORTED_MIME_BY_EXT = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  webm: "video/webm",
+};
+
+const ANALYSIS_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    resumo_geral: {
+      type: "string",
+      description: "Resumo claro em português do conteúdo geral do áudio ou vídeo.",
+    },
+    melhores_momentos: {
+      type: "array",
+      description: "Lista ordenada cronologicamente com os melhores momentos para corte.",
+      items: {
+        type: "object",
+        properties: {
+          inicio: {
+            type: "string",
+            description: "Horário de início do trecho no formato MM:SS (ex.: 01:15).",
+          },
+          fim: {
+            type: "string",
+            description: "Horário de término do trecho no formato MM:SS (ex.: 01:52).",
+          },
+          titulo: {
+            type: "string",
+            description: "Título curto, direto e chamativo para identificar o corte.",
+          },
+          motivo: {
+            type: "string",
+            description: "Explicação breve e clara de por que este trecho é um ótimo corte para edição.",
+          },
+        },
+        required: ["inicio", "fim", "titulo", "motivo"],
+      },
+    },
+  },
+  required: ["resumo_geral", "melhores_momentos"],
+};
+
+const ANALYSIS_PROMPT =
+  "Você é um editor experiente de vídeos, podcasts e cortes para redes sociais. " +
+  "Analise todo o conteúdo deste arquivo e identifique os melhores momentos para " +
+  "criar cortes de alto impacto (falas marcantes, ganchos fortes, explicações " +
+  "brilhantes, momentos engraçados, viradas de assunto ou picos de emoção).\n\n" +
+  "Regras obrigatórias:\n" +
+  "1. Responda inteiramente em português do Brasil.\n" +
+  "2. Use estritamente o formato MM:SS para 'inicio' e 'fim' (ex.: 00:45, 03:18, 12:05).\n" +
+  "3. Garanta que 'fim' seja sempre maior que 'inicio' e que os horários correspondam " +
+  "fielmente ao áudio/vídeo analisado.\n" +
+  "4. Selecione entre 3 e 10 melhores momentos relevantes (ou menos se o arquivo for muito curto), " +
+  "ordenados cronologicamente.\n" +
+  "5. Crie títulos curtos e objetivos para aparecerem como marcadores no Adobe Premiere Pro.";
 
 const state = {
   file: null,
   objectUrl: null,
   isVideo: false,
   isAnalyzing: false,
+  pendingAnalyzeAfterKey: false,
   moments: [],
   selectedIndices: new Set(),
   activeClipIndex: null,
@@ -13,8 +81,15 @@ const state = {
 };
 
 // Elementos da interface
-const statusPill = document.getElementById("status-pill");
-const statusText = document.getElementById("status-text");
+const apiKeyPill = document.getElementById("api-key-pill");
+const apiKeyStatusText = document.getElementById("api-key-status-text");
+
+const apiKeyModal = document.getElementById("api-key-modal");
+const apiKeyInput = document.getElementById("api-key-input");
+const closeApiKeyModalBtn = document.getElementById("close-api-key-modal-btn");
+const cancelApiKeyBtn = document.getElementById("cancel-api-key-btn");
+const saveApiKeyBtn = document.getElementById("save-api-key-btn");
+const clearApiKeyBtn = document.getElementById("clear-api-key-btn");
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
@@ -59,7 +134,6 @@ const saveFfmpegBtn = document.getElementById("save-ffmpeg-btn");
 
 const toastEl = document.getElementById("toast");
 
-let loadingTimer = null;
 let toastTimer = null;
 
 function showToast(message) {
@@ -81,6 +155,53 @@ function clearError() {
   errorBanner.classList.add("hidden");
 }
 
+function getApiKey() {
+  try {
+    return (localStorage.getItem(API_KEY_STORAGE) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function setApiKey(value) {
+  try {
+    const clean = value.trim();
+    if (clean) {
+      localStorage.setItem(API_KEY_STORAGE, clean);
+    } else {
+      localStorage.removeItem(API_KEY_STORAGE);
+    }
+  } catch {
+    // Ignora caso storage esteja bloqueado
+  }
+  updateApiKeyPill();
+}
+
+function updateApiKeyPill() {
+  const hasKey = Boolean(getApiKey());
+  if (hasKey) {
+    apiKeyPill.className = "status-pill status-online";
+    apiKeyStatusText.textContent = "Gemini pronto";
+  } else {
+    apiKeyPill.className = "status-pill status-warning";
+    apiKeyStatusText.textContent = "Configurar chave Gemini";
+  }
+}
+
+function openApiKeyModal(autoAnalyzeOnSave = false) {
+  state.pendingAnalyzeAfterKey = autoAnalyzeOnSave;
+  const current = getApiKey();
+  apiKeyInput.value = current;
+  clearApiKeyBtn.classList.toggle("hidden", !current);
+  apiKeyModal.classList.remove("hidden");
+  setTimeout(() => apiKeyInput.focus(), 50);
+}
+
+function closeApiKeyModal() {
+  state.pendingAnalyzeAfterKey = false;
+  apiKeyModal.classList.add("hidden");
+}
+
 function formatFileSize(bytes) {
   if (bytes < 1024 * 1024) {
     return `${(bytes / 1024).toFixed(1)} KB`;
@@ -93,9 +214,57 @@ function parseTimestampToSeconds(ts) {
     .trim()
     .split(":")
     .map((n) => parseInt(n, 10) || 0);
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return Math.max(0, parts[0] * 60 + parts[1]);
+  if (parts.length === 3) return Math.max(0, parts[0] * 3600 + parts[1] * 60 + parts[2]);
   return 0;
+}
+
+function secondsToPremiereTimecode(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hours = String(Math.floor(s / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const seconds = String(s % 60).padStart(2, "0");
+  return `${hours}:${minutes}:${seconds}:00`;
+}
+
+function secondsToFfmpegTime(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hours = String(Math.floor(s / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const seconds = String(s % 60).padStart(2, "0");
+  return `${hours}:${minutes}:${seconds}`;
+}
+
+function sanitizeSlug(text) {
+  const slug = String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return slug.slice(0, 40) || "trecho";
+}
+
+function csvEscape(value) {
+  const str = String(value ?? "").replace(/\r?\n/g, " ");
+  if (/[",]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function resolveMimeType(file) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (SUPPORTED_MIME_BY_EXT[ext]) {
+    return SUPPORTED_MIME_BY_EXT[ext];
+  }
+  if (file.type && (file.type.startsWith("audio/") || file.type.startsWith("video/"))) {
+    return file.type;
+  }
+  throw new Error(
+    "Formato não suportado. Envie um arquivo de áudio ou vídeo (MP3, WAV, M4A, AAC, OGG, FLAC, MP4, MOV, MKV ou WEBM)."
+  );
 }
 
 function formatDurationBadge(startTs, endTs) {
@@ -110,25 +279,143 @@ function getActivePlayer() {
   return state.isVideo ? videoPlayer : audioPlayer;
 }
 
-async function checkBackendHealth() {
-  statusPill.className = "status-pill status-checking";
-  statusText.textContent = "Conectando...";
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Não foi possível ler o arquivo selecionado."));
+    reader.readAsDataURL(file);
+  });
+}
 
-  try {
-    const res = await fetch(`${API_BASE_URL}/health`, { method: "GET" });
-    if (!res.ok) throw new Error("Servidor indisponível");
-    const data = await res.json();
+function extractApiError(payload, fallbackMessage) {
+  if (payload?.error?.message) return payload.error.message;
+  if (typeof payload?.detail === "string") return payload.detail;
+  return fallbackMessage;
+}
 
-    if (data.gemini_configurado) {
-      statusPill.className = "status-pill status-online";
-      statusText.textContent = "Servidor pronto";
-    } else {
-      statusPill.className = "status-pill status-warning";
-      statusText.textContent = "Falta GEMINI_API_KEY";
+function extractOutputTextFromInteraction(interaction) {
+  if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) {
+    return interaction.output_text;
+  }
+
+  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+  const textParts = [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (step?.type !== "model_output") {
+      if (textParts.length > 0) break;
+      continue;
     }
+    const content = Array.isArray(step.content) ? step.content : [];
+    const stepTexts = content
+      .filter((item) => item?.type === "text" && typeof item.text === "string")
+      .map((item) => item.text);
+    if (stepTexts.length > 0) {
+      textParts.unshift(stepTexts.join(""));
+    }
+  }
+
+  if (textParts.length > 0) {
+    return textParts.join("");
+  }
+
+  // Fallback para estruturas alternativas de resposta
+  const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
+  const altText = outputs
+    .filter((item) => item?.type === "text" && typeof item.text === "string")
+    .map((item) => item.text)
+    .join("");
+
+  return altText;
+}
+
+async function uploadFileToGemini(apiKey, file, mimeType) {
+  loadingTitle.textContent = "Enviando arquivo grande...";
+  loadingSubtitle.textContent = "Fazendo upload seguro para a Gemini Files API.";
+
+  const startRes = await fetch(`${GEMINI_API_BASE}/upload/v1beta/files`, {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "X-Goog-Upload-Protocol": "resumable",
+      "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(file.size),
+      "X-Goog-Upload-Header-Content-Type": mimeType,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ file: { display_name: file.name } }),
+  });
+
+  if (!startRes.ok) {
+    const errBody = await startRes.json().catch(() => ({}));
+    throw new Error(extractApiError(errBody, "Falha ao iniciar o envio do arquivo para o Gemini."));
+  }
+
+  const uploadUrl = startRes.headers.get("x-goog-upload-url");
+  if (!uploadUrl) {
+    throw new Error("A API do Gemini não retornou o endereço de upload resumível.");
+  }
+
+  const uploadRes = await fetch(uploadUrl, {
+    method: "POST",
+    headers: {
+      "X-Goog-Upload-Offset": "0",
+      "X-Goog-Upload-Command": "upload, finalize",
+    },
+    body: file,
+  });
+
+  const uploadedData = await uploadRes.json().catch(() => ({}));
+  if (!uploadRes.ok) {
+    throw new Error(extractApiError(uploadedData, "Falha ao enviar os bytes do arquivo para o Gemini."));
+  }
+
+  let fileMeta = uploadedData.file || uploadedData;
+  if (!fileMeta?.name || !fileMeta?.uri) {
+    throw new Error("Resposta incompleta da Files API do Gemini.");
+  }
+
+  // Aguarda o arquivo ficar pronto (ACTIVE)
+  const startedAt = Date.now();
+  while (fileMeta.state && String(fileMeta.state).toUpperCase() !== "ACTIVE") {
+    if (String(fileMeta.state).toUpperCase() === "FAILED") {
+      throw new Error("O Google Gemini não conseguiu processar este arquivo de mídia.");
+    }
+    if (Date.now() - startedAt > 300000) {
+      throw new Error("Tempo limite excedido aguardando o processamento do arquivo.");
+    }
+
+    loadingTitle.textContent = "Processando mídia...";
+    loadingSubtitle.textContent = "Aguardando o Gemini preparar o arquivo para análise.";
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const pollRes = await fetch(`${GEMINI_API_BASE}/v1beta/${fileMeta.name}`, {
+      headers: { "x-goog-api-key": apiKey },
+    });
+    const pollData = await pollRes.json().catch(() => ({}));
+    if (!pollRes.ok) {
+      throw new Error(extractApiError(pollData, "Erro ao verificar status do arquivo."));
+    }
+    fileMeta = pollData.file || pollData;
+  }
+
+  return fileMeta;
+}
+
+async function deleteGeminiFile(apiKey, fileName) {
+  if (!fileName) return;
+  try {
+    await fetch(`${GEMINI_API_BASE}/v1beta/${fileName}`, {
+      method: "DELETE",
+      headers: { "x-goog-api-key": apiKey },
+    });
   } catch {
-    statusPill.className = "status-pill status-offline";
-    statusText.textContent = "Servidor offline";
+    // Limpeza silenciosa
   }
 }
 
@@ -183,41 +470,14 @@ function handleFileSelected(file) {
   heroHint.textContent = 'Clique em "Best Moments" para encontrar os melhores cortes automaticamente';
 }
 
-function startLoadingMessages() {
-  const stages = [
-    {
-      title: "Enviando arquivo...",
-      subtitle: "Preparando o áudio/vídeo para análise inteligente.",
-    },
-    {
-      title: "Ouvindo e analisando o conteúdo...",
-      subtitle: "Identificando falas marcantes, ganchos fortes e momentos de destaque.",
-    },
-    {
-      title: "Organizando os melhores cortes...",
-      subtitle: "Calculando horários exatos (MM:SS) prontos para o Adobe Premiere Pro.",
-    },
-  ];
-
-  let idx = 0;
-  loadingTitle.textContent = stages[0].title;
-  loadingSubtitle.textContent = stages[0].subtitle;
-
-  clearInterval(loadingTimer);
-  loadingTimer = setInterval(() => {
-    idx = Math.min(idx + 1, stages.length - 1);
-    loadingTitle.textContent = stages[idx].title;
-    loadingSubtitle.textContent = stages[idx].subtitle;
-  }, 5500);
-}
-
-function stopLoadingMessages() {
-  clearInterval(loadingTimer);
-  loadingTimer = null;
-}
-
 async function analyzeAudio() {
   if (!state.file || state.isAnalyzing) return;
+
+  const apiKey = getApiKey();
+  if (!apiKey) {
+    openApiKeyModal(true);
+    return;
+  }
 
   clearError();
   stopClipPlayback();
@@ -226,21 +486,73 @@ async function analyzeAudio() {
   changeFileBtn.disabled = true;
   resultsSection.classList.add("hidden");
   loadingPanel.classList.remove("hidden");
-  startLoadingMessages();
+
+  let uploadedFileName = null;
 
   try {
-    const formData = new FormData();
-    formData.append("file", state.file);
+    const mimeType = resolveMimeType(state.file);
+    const mediaType = mimeType.startsWith("video/") ? "video" : "audio";
+    let mediaPart;
 
-    const response = await fetch(`${API_BASE_URL}/analisar-audio`, {
+    if (state.file.size <= INLINE_MAX_BYTES) {
+      loadingTitle.textContent = "Preparando seu arquivo...";
+      loadingSubtitle.textContent = "Lendo mídia localmente no navegador.";
+      const base64Data = await fileToBase64(state.file);
+      mediaPart = {
+        type: mediaType,
+        data: base64Data,
+        mime_type: mimeType,
+      };
+    } else {
+      const uploaded = await uploadFileToGemini(apiKey, state.file, mimeType);
+      uploadedFileName = uploaded.name;
+      mediaPart = {
+        type: mediaType,
+        uri: uploaded.uri,
+        mime_type: uploaded.mimeType || mimeType,
+      };
+    }
+
+    loadingTitle.textContent = "Ouvindo e identificando os melhores cortes...";
+    loadingSubtitle.textContent = "A IA está analisando falas marcantes e calculando os horários (MM:SS).";
+
+    const response = await fetch(`${GEMINI_API_BASE}/v1beta/interactions`, {
       method: "POST",
-      body: formData,
+      headers: {
+        "x-goog-api-key": apiKey,
+        "Content-Type": "application/json",
+        "Api-Revision": "2026-05-20",
+      },
+      body: JSON.stringify({
+        model: GEMINI_MODEL,
+        input: [
+          { type: "text", text: ANALYSIS_PROMPT },
+          mediaPart,
+        ],
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: ANALYSIS_RESPONSE_SCHEMA,
+        },
+      }),
     });
 
-    const data = await response.json().catch(() => ({}));
+    const interaction = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(data.detail || "O servidor retornou um erro ao analisar o arquivo.");
+      const apiMsg = extractApiError(interaction, "Erro ao analisar o arquivo na API do Gemini.");
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        throw new Error(`Chave da API inválida ou sem permissão: ${apiMsg}`);
+      }
+      throw new Error(apiMsg);
     }
+
+    const rawText = extractOutputTextFromInteraction(interaction);
+    if (!rawText) {
+      throw new Error("A API do Gemini retornou uma resposta vazia. Tente novamente.");
+    }
+
+    const cleanedJson = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    const data = JSON.parse(cleanedJson);
 
     state.moments = Array.isArray(data.melhores_momentos) ? data.melhores_momentos : [];
     state.selectedIndices = new Set(state.moments.map((_, i) => i));
@@ -251,21 +563,13 @@ async function analyzeAudio() {
     resultsSection.classList.remove("hidden");
     resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
     showToast(`${state.moments.length} melhores momentos encontrados!`);
-    checkBackendHealth();
   } catch (err) {
-    const isNetworkError = err instanceof TypeError || /Failed to fetch/i.test(err.message);
-    if (isNetworkError) {
-      showError(
-        "Não foi possível conectar ao servidor Python em http://localhost:8000. " +
-          "Verifique se o backend está rodando (uvicorn main:app --reload)."
-      );
-      checkBackendHealth();
-    } else {
-      showError(err.message || "Erro inesperado durante a análise.");
-    }
+    showError(err.message || "Erro inesperado durante a análise.");
   } finally {
+    if (uploadedFileName) {
+      deleteGeminiFile(apiKey, uploadedFileName);
+    }
     state.isAnalyzing = false;
-    stopLoadingMessages();
     loadingPanel.classList.add("hidden");
     bestMomentsBtn.disabled = !state.file;
     changeFileBtn.disabled = false;
@@ -278,7 +582,6 @@ function playMomentClip(index) {
 
   const player = getActivePlayer();
 
-  // Se clicar no trecho que já está tocando, pausa
   if (state.activeClipIndex === index && !player.paused) {
     stopClipPlayback();
     return;
@@ -384,13 +687,54 @@ function getSelectedMoments() {
   return state.moments.filter((_, idx) => state.selectedIndices.has(idx));
 }
 
+function buildPremiereCsv(momentos) {
+  const rows = [["Marker Name", "Description", "In", "Out", "Duration", "Marker Type"]];
+
+  for (const momento of momentos) {
+    const inicioSec = parseTimestampToSeconds(momento.inicio);
+    const fimSec = parseTimestampToSeconds(momento.fim);
+    const durationSec = Math.max(0, fimSec - inicioSec);
+
+    rows.push([
+      (momento.titulo || "").trim(),
+      (momento.motivo || "").trim(),
+      secondsToPremiereTimecode(inicioSec),
+      secondsToPremiereTimecode(fimSec),
+      secondsToPremiereTimecode(durationSec),
+      "Comment",
+    ]);
+  }
+
+  // UTF-8 com BOM para acentuação correta no Windows e Premiere Pro
+  return "\ufeff" + rows.map((row) => row.map(csvEscape).join(",")).join("\r\n");
+}
+
+function buildFfmpegCommands(momentos, sourceName) {
+  const safeSource = sourceName || "arquivo_original.mp4";
+  const extMatch = safeSource.match(/(\.[^.]+)$/);
+  const ext = extMatch ? extMatch[1] : ".mp4";
+
+  return momentos
+    .map((momento, idx) => {
+      const inicioSec = parseTimestampToSeconds(momento.inicio);
+      let fimSec = parseTimestampToSeconds(momento.fim);
+      if (fimSec <= inicioSec) fimSec = inicioSec + 5;
+
+      const inicioFf = secondsToFfmpegTime(inicioSec);
+      const fimFf = secondsToFfmpegTime(fimSec);
+      const num = String(idx + 1).padStart(2, "0");
+      const outName = `corte_${num}_${sanitizeSlug(momento.titulo)}${ext}`;
+      return `ffmpeg -i "${safeSource}" -ss ${inicioFf} -to ${fimFf} -c copy "${outName}"`;
+    })
+    .join("\n");
+}
+
 async function saveTextFile(defaultName, content, filters, mimeType) {
   if (window.desktopAPI && typeof window.desktopAPI.saveFile === "function") {
     const result = await window.desktopAPI.saveFile({ defaultName, content, filters });
-    return result && result.saved;
+    return Boolean(result && result.saved);
   }
 
-  // Fallback para navegador comum
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -407,75 +751,30 @@ async function exportPremiereCsv() {
   const selecionados = getSelectedMoments();
   if (selecionados.length === 0) return;
 
-  clearError();
-  exportCsvBtn.disabled = true;
+  const csvText = buildPremiereCsv(selecionados);
+  const baseName = sanitizeSlug((state.file ? state.file.name : "marcadores").replace(/\.[^.]+$/, ""));
+  const saved = await saveTextFile(
+    `premiere_marcadores_${baseName}.csv`,
+    csvText,
+    [{ name: "Marcadores Premiere Pro (CSV)", extensions: ["csv"] }],
+    "text/csv;charset=utf-8"
+  );
 
-  try {
-    const response = await fetch(`${API_BASE_URL}/exportar-marcadores`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        momentos: selecionados,
-        nome_arquivo: state.file ? state.file.name : "audio.mp4",
-        formato: "csv",
-      }),
-    });
-
-    if (!response.ok) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.detail || "Não foi possível gerar o arquivo CSV.");
-    }
-
-    const csvText = await response.text();
-    const baseName = (state.file ? state.file.name : "marcadores").replace(/\.[^.]+$/, "");
-    const saved = await saveTextFile(
-      `premiere_marcadores_${baseName}.csv`,
-      csvText,
-      [{ name: "Marcadores Premiere Pro (CSV)", extensions: ["csv"] }],
-      "text/csv;charset=utf-8"
-    );
-
-    if (saved) {
-      showToast("Arquivo .CSV salvo! Pronto para importar no Premiere Pro.");
-    }
-  } catch (err) {
-    showError(err.message || "Falha ao exportar marcadores.");
-  } finally {
-    updateSelectionUI();
+  if (saved) {
+    showToast("Arquivo .CSV salvo! Pronto para importar no Premiere Pro.");
   }
 }
 
-async function openFfmpegModal() {
+function openFfmpegModal() {
   const selecionados = getSelectedMoments();
   if (selecionados.length === 0) return;
 
-  clearError();
-  exportFfmpegBtn.disabled = true;
-
-  try {
-    const response = await fetch(`${API_BASE_URL}/exportar-marcadores`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        momentos: selecionados,
-        nome_arquivo: state.file ? state.file.name : "audio.mp4",
-        formato: "ffmpeg",
-      }),
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data.detail || "Não foi possível gerar os comandos FFmpeg.");
-    }
-
-    state.ffmpegScript = data.script || "";
-    ffmpegCode.textContent = state.ffmpegScript;
-    ffmpegModal.classList.remove("hidden");
-  } catch (err) {
-    showError(err.message || "Falha ao gerar comandos FFmpeg.");
-  } finally {
-    updateSelectionUI();
-  }
+  state.ffmpegScript = buildFfmpegCommands(
+    selecionados,
+    state.file ? state.file.name : "audio.mp4"
+  );
+  ffmpegCode.textContent = state.ffmpegScript;
+  ffmpegModal.classList.remove("hidden");
 }
 
 // Pausar automaticamente ao chegar no fim do trecho selecionado
@@ -492,6 +791,43 @@ function bindPlayerTimeUpdate(player) {
 
 bindPlayerTimeUpdate(audioPlayer);
 bindPlayerTimeUpdate(videoPlayer);
+
+// Modal da chave Gemini
+apiKeyPill.addEventListener("click", () => openApiKeyModal(false));
+closeApiKeyModalBtn.addEventListener("click", closeApiKeyModal);
+cancelApiKeyBtn.addEventListener("click", closeApiKeyModal);
+apiKeyModal.addEventListener("click", (e) => {
+  if (e.target === apiKeyModal) closeApiKeyModal();
+});
+
+saveApiKeyBtn.addEventListener("click", () => {
+  const val = apiKeyInput.value.trim();
+  if (!val) {
+    showToast("Cole sua chave da API do Google Gemini.");
+    apiKeyInput.focus();
+    return;
+  }
+  const shouldAnalyze = state.pendingAnalyzeAfterKey;
+  setApiKey(val);
+  closeApiKeyModal();
+  showToast("Chave Gemini salva neste navegador!");
+  if (shouldAnalyze && state.file) {
+    analyzeAudio();
+  }
+});
+
+apiKeyInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    saveApiKeyBtn.click();
+  }
+});
+
+clearApiKeyBtn.addEventListener("click", () => {
+  setApiKey("");
+  closeApiKeyModal();
+  showToast("Chave removida deste navegador.");
+});
 
 // Eventos de drag-and-drop e seleção de arquivo
 dropzone.addEventListener("click", () => fileInput.click());
@@ -532,7 +868,6 @@ changeFileBtn.addEventListener("click", () => {
 });
 
 stopClipBtn.addEventListener("click", stopClipPlayback);
-statusPill.addEventListener("click", checkBackendHealth);
 bestMomentsBtn.addEventListener("click", analyzeAudio);
 
 selectAllBtn.addEventListener("click", () => {
@@ -565,7 +900,7 @@ copyFfmpegBtn.addEventListener("click", async () => {
 });
 
 saveFfmpegBtn.addEventListener("click", async () => {
-  const baseName = (state.file ? state.file.name : "cortes").replace(/\.[^.]+$/, "");
+  const baseName = sanitizeSlug((state.file ? state.file.name : "cortes").replace(/\.[^.]+$/, ""));
   const saved = await saveTextFile(
     `cortes_ffmpeg_${baseName}.txt`,
     state.ffmpegScript,
@@ -577,5 +912,5 @@ saveFfmpegBtn.addEventListener("click", async () => {
   }
 });
 
-// Verifica o servidor local ao abrir o aplicativo
-checkBackendHealth();
+// Inicializa o status da chave Gemini ao abrir o app
+updateApiKeyPill();

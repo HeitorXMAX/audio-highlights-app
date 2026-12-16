@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; connect-src http://localhost:8000 http://127.0.0.1:8000; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+      content="default-src 'self'; connect-src https://generativelanguage.googleapis.com; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self';"
     />
     <title>Audio Highlights — Best Moments</title>
     <link rel="stylesheet" href="styles.css" />
@@ -30,9 +30,9 @@
           </div>
         </div>
 
-        <button id="status-pill" class="status-pill status-checking" type="button" title="Clique para verificar conexão com o servidor local">
+        <button id="api-key-pill" class="status-pill status-warning" type="button" title="Configurar chave da API do Google Gemini">
           <span class="status-dot"></span>
-          <span id="status-text">Conectando...</span>
+          <span id="api-key-status-text">Configurar chave Gemini</span>
         </button>
       </header>
 
@@ -170,6 +170,47 @@
           </div>
         </section>
       </main>
+    </div>
+
+    <!-- Modal de Chave da API do Google Gemini -->
+    <div id="api-key-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="api-key-modal-title">
+      <div class="modal-card modal-compact">
+        <div class="modal-header">
+          <div>
+            <h3 id="api-key-modal-title">Chave da API do Google Gemini</h3>
+            <p class="muted-text">Funciona direto no navegador — sem precisar instalar nada.</p>
+          </div>
+          <button id="close-api-key-modal-btn" class="btn-icon" type="button" aria-label="Fechar janela">✕</button>
+        </div>
+
+        <div class="form-group">
+          <label for="api-key-input" class="input-label">Cole sua GEMINI_API_KEY</label>
+          <input
+            id="api-key-input"
+            type="password"
+            class="text-input"
+            placeholder="AIza..."
+            autocomplete="off"
+          />
+          <p class="field-hint">
+            Ainda não tem uma chave?
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="external-link">
+              Crie gratuitamente no Google AI Studio ↗
+            </a>
+          </p>
+          <p class="privacy-note">
+            Sua chave fica salva apenas neste navegador (`localStorage`) e é enviada diretamente para a API oficial do Google.
+          </p>
+        </div>
+
+        <div class="modal-actions modal-actions-split">
+          <button id="clear-api-key-btn" class="btn-ghost hidden" type="button">Remover chave</button>
+          <div class="modal-actions-right">
+            <button id="cancel-api-key-btn" class="btn-secondary" type="button">Cancelar</button>
+            <button id="save-api-key-btn" class="btn-primary-export" type="button">Salvar chave</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Modal de Comandos FFmpeg -->
