@@ -187,7 +187,7 @@ body {
   flex: 1;
   display: flex;
   align-items: center;
-  padding: 36px 46px 40px;
+  padding: 32px 46px 24px;
 }
 
 .stage-grid {
@@ -761,6 +761,21 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+/* Rodapé com crédito no canto inferior esquerdo */
+.window-footer {
+  padding: 0 24px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.creator-credit {
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: #8b94a3;
 }
 
 /* Botões padrão light */
