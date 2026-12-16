@@ -1,7 +1,8 @@
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
 const GEMINI_MODEL = "gemini-4-hydrogen";
 const API_KEY_STORAGE = "audio_highlights_gemini_api_key";
-const INLINE_MAX_BYTES = 14 * 1024 * 1024; // 14 MB (~18.7 MB em base64, abaixo do limite de 20 MB)
+const INLINE_MAX_BYTES = 14 * 1024 * 1024;
+const LED_SEGMENTS = 18;
 
 const SUPPORTED_MIME_BY_EXT = {
   mp3: "audio/mpeg",
@@ -78,21 +79,33 @@ const state = {
   activeClipIndex: null,
   clipEndSeconds: null,
   ffmpegScript: "",
+  activeTab: "input",
 };
 
-// Elementos da interface
+// Navegação superior
+const tabInput = document.getElementById("tab-input");
+const tabOutput = document.getElementById("tab-output");
+const tabHelp = document.getElementById("tab-help");
 const apiKeyPill = document.getElementById("api-key-pill");
-const apiKeyStatusText = document.getElementById("api-key-status-text");
+const apiStatusDot = document.getElementById("api-status-dot");
+const outputCountBadge = document.getElementById("output-count-badge");
 
-const apiKeyModal = document.getElementById("api-key-modal");
-const apiKeyInput = document.getElementById("api-key-input");
-const closeApiKeyModalBtn = document.getElementById("close-api-key-modal-btn");
-const cancelApiKeyBtn = document.getElementById("cancel-api-key-btn");
-const saveApiKeyBtn = document.getElementById("save-api-key-btn");
-const clearApiKeyBtn = document.getElementById("clear-api-key-btn");
+const viewInput = document.getElementById("view-input");
+const viewOutput = document.getElementById("view-output");
+const outputEmpty = document.getElementById("output-empty");
+const goToInputBtn = document.getElementById("go-to-input-btn");
 
+// Palco principal (dial + upload)
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
+const stageTitle = document.getElementById("stage-title");
+const stageSubtitle = document.getElementById("stage-subtitle");
+const dialWrapper = document.getElementById("dial-wrapper");
+const bestMomentsBtn = document.getElementById("best-moments-btn");
+const dialLabel = document.getElementById("dial-label");
+
+const filePickerPrompt = document.getElementById("file-picker-prompt");
+const chooseFileBtn = document.getElementById("choose-file-btn");
 const fileLoadedCard = document.getElementById("file-loaded-card");
 const fileTypeBadge = document.getElementById("file-type-badge");
 const fileNameEl = document.getElementById("file-name");
@@ -105,26 +118,40 @@ const playingClipBanner = document.getElementById("playing-clip-banner");
 const playingClipLabel = document.getElementById("playing-clip-label");
 const stopClipBtn = document.getElementById("stop-clip-btn");
 
-const bestMomentsBtn = document.getElementById("best-moments-btn");
-const heroHint = document.getElementById("hero-hint");
-
+const loadingDetail = document.getElementById("loading-detail");
 const errorBanner = document.getElementById("error-banner");
 const errorMessage = document.getElementById("error-message");
 
-const loadingPanel = document.getElementById("loading-panel");
-const loadingTitle = document.getElementById("loading-title");
-const loadingSubtitle = document.getElementById("loading-subtitle");
+// Medidores LED BASS / MIDS / TREBLE
+const meterBass = document.getElementById("meter-bass");
+const meterMids = document.getElementById("meter-mids");
+const meterTreble = document.getElementById("meter-treble");
+const meterBassVal = document.getElementById("meter-bass-val");
+const meterMidsVal = document.getElementById("meter-mids-val");
+const meterTrebleVal = document.getElementById("meter-treble-val");
 
+// Resultados / Output
 const resultsSection = document.getElementById("results-section");
 const summaryText = document.getElementById("summary-text");
 const selectionCounter = document.getElementById("selection-counter");
 const momentsList = document.getElementById("moments-list");
 const selectAllBtn = document.getElementById("select-all-btn");
 const deselectAllBtn = document.getElementById("deselect-all-btn");
-
 const exportCountLabel = document.getElementById("export-count-label");
 const exportCsvBtn = document.getElementById("export-csv-btn");
 const exportFfmpegBtn = document.getElementById("export-ffmpeg-btn");
+
+// Modais
+const apiKeyModal = document.getElementById("api-key-modal");
+const apiKeyInput = document.getElementById("api-key-input");
+const closeApiKeyModalBtn = document.getElementById("close-api-key-modal-btn");
+const cancelApiKeyBtn = document.getElementById("cancel-api-key-btn");
+const saveApiKeyBtn = document.getElementById("save-api-key-btn");
+const clearApiKeyBtn = document.getElementById("clear-api-key-btn");
+
+const helpModal = document.getElementById("help-modal");
+const closeHelpModalBtn = document.getElementById("close-help-modal-btn");
+const okHelpBtn = document.getElementById("ok-help-btn");
 
 const ffmpegModal = document.getElementById("ffmpeg-modal");
 const ffmpegCode = document.getElementById("ffmpeg-code");
@@ -135,6 +162,125 @@ const saveFfmpegBtn = document.getElementById("save-ffmpeg-btn");
 const toastEl = document.getElementById("toast");
 
 let toastTimer = null;
+let meterAnimFrame = null;
+let pulseInterval = null;
+let audioCtx = null;
+let analyser = null;
+const connectedMediaEls = new WeakSet();
+
+// --- Medidores LED segmentados ---
+function initLedMeters() {
+  [meterBass, meterMids, meterTreble].forEach((container) => {
+    container.innerHTML = "";
+    for (let i = 0; i < LED_SEGMENTS; i++) {
+      const seg = document.createElement("div");
+      seg.className = "led-seg";
+      container.appendChild(seg);
+    }
+  });
+  setMeterLevels(50, 75, 33);
+}
+
+function updateSingleMeter(container, labelEl, percent) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  labelEl.textContent = `${clamped}%`;
+  const litCount = Math.round((clamped / 100) * LED_SEGMENTS);
+  const segs = container.children;
+  for (let i = 0; i < segs.length; i++) {
+    // Acende de baixo para cima
+    const fromBottom = segs.length - 1 - i;
+    segs[i].classList.toggle("lit", fromBottom < litCount);
+  }
+}
+
+function setMeterLevels(bass, mids, treble) {
+  updateSingleMeter(meterBass, meterBassVal, bass);
+  updateSingleMeter(meterMids, meterMidsVal, mids);
+  updateSingleMeter(meterTreble, meterTrebleVal, treble);
+}
+
+function startPulseMeters() {
+  stopPulseMeters();
+  pulseInterval = setInterval(() => {
+    const bass = 35 + Math.random() * 50;
+    const mids = 45 + Math.random() * 48;
+    const treble = 22 + Math.random() * 52;
+    setMeterLevels(bass, mids, treble);
+  }, 180);
+}
+
+function stopPulseMeters() {
+  if (pulseInterval) {
+    clearInterval(pulseInterval);
+    pulseInterval = null;
+  }
+  setMeterLevels(50, 75, 33);
+}
+
+function attachLiveAudioMeter(mediaEl) {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+
+    if (!audioCtx) {
+      audioCtx = new AudioContextClass();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.78;
+    }
+
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume();
+    }
+
+    if (!connectedMediaEls.has(mediaEl)) {
+      const source = audioCtx.createMediaElementSource(mediaEl);
+      source.connect(analyser);
+      analyser.connect(audioCtx.destination);
+      connectedMediaEls.add(mediaEl);
+    }
+
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const tick = () => {
+      if (mediaEl.paused || mediaEl.ended) {
+        cancelAnimationFrame(meterAnimFrame);
+        meterAnimFrame = null;
+        if (!state.isAnalyzing) setMeterLevels(50, 75, 33);
+        return;
+      }
+
+      analyser.getByteFrequencyData(bins);
+      const avg = (start, end) => {
+        let sum = 0;
+        for (let i = start; i < end; i++) sum += bins[i];
+        return (sum / Math.max(1, end - start) / 255) * 100;
+      };
+
+      setMeterLevels(avg(0, 10), avg(10, 42), avg(42, 96));
+      meterAnimFrame = requestAnimationFrame(tick);
+    };
+
+    cancelAnimationFrame(meterAnimFrame);
+    meterAnimFrame = requestAnimationFrame(tick);
+  } catch {
+    // Fallback silencioso caso o navegador bloqueie Web Audio
+  }
+}
+
+// --- Navegação entre abas ---
+function switchTab(tabName) {
+  state.activeTab = tabName;
+  tabInput.classList.toggle("active", tabName === "input");
+  tabOutput.classList.toggle("active", tabName === "output");
+  viewInput.classList.toggle("hidden", tabName !== "input");
+  viewOutput.classList.toggle("hidden", tabName !== "output");
+
+  if (tabName === "output") {
+    const hasMoments = state.moments.length > 0;
+    outputEmpty.classList.toggle("hidden", hasMoments);
+    resultsSection.classList.toggle("hidden", !hasMoments);
+  }
+}
 
 function showToast(message) {
   toastEl.textContent = message;
@@ -155,6 +301,7 @@ function clearError() {
   errorBanner.classList.add("hidden");
 }
 
+// --- Chave da API Gemini (localStorage) ---
 function getApiKey() {
   try {
     return (localStorage.getItem(API_KEY_STORAGE) || "").trim();
@@ -179,13 +326,10 @@ function setApiKey(value) {
 
 function updateApiKeyPill() {
   const hasKey = Boolean(getApiKey());
-  if (hasKey) {
-    apiKeyPill.className = "status-pill status-online";
-    apiKeyStatusText.textContent = "Gemini pronto";
-  } else {
-    apiKeyPill.className = "status-pill status-warning";
-    apiKeyStatusText.textContent = "Configurar chave Gemini";
-  }
+  apiStatusDot.className = `settings-dot ${hasKey ? "dot-online" : "dot-warning"}`;
+  apiKeyPill.title = hasKey
+    ? "Gemini pronto — clique para gerenciar sua chave"
+    : "Configurar chave da API do Google Gemini";
 }
 
 function openApiKeyModal(autoAnalyzeOnSave = false) {
@@ -202,6 +346,7 @@ function closeApiKeyModal() {
   apiKeyModal.classList.add("hidden");
 }
 
+// --- Utilitários de tempo e formatação ---
 function formatFileSize(bytes) {
   if (bytes < 1024 * 1024) {
     return `${(bytes / 1024).toFixed(1)} KB`;
@@ -324,19 +469,16 @@ function extractOutputTextFromInteraction(interaction) {
     return textParts.join("");
   }
 
-  // Fallback para estruturas alternativas de resposta
   const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
-  const altText = outputs
+  return outputs
     .filter((item) => item?.type === "text" && typeof item.text === "string")
     .map((item) => item.text)
     .join("");
-
-  return altText;
 }
 
+// --- Integração direta com Google Gemini REST API ---
 async function uploadFileToGemini(apiKey, file, mimeType) {
-  loadingTitle.textContent = "Enviando arquivo grande...";
-  loadingSubtitle.textContent = "Fazendo upload seguro para a Gemini Files API.";
+  loadingDetail.textContent = "Enviando arquivo grande para a Gemini Files API...";
 
   const startRes = await fetch(`${GEMINI_API_BASE}/upload/v1beta/files`, {
     method: "POST",
@@ -372,7 +514,7 @@ async function uploadFileToGemini(apiKey, file, mimeType) {
 
   const uploadedData = await uploadRes.json().catch(() => ({}));
   if (!uploadRes.ok) {
-    throw new Error(extractApiError(uploadedData, "Falha ao enviar os bytes do arquivo para o Gemini."));
+    throw new Error(extractApiError(uploadedData, "Falha ao enviar o arquivo para o Gemini."));
   }
 
   let fileMeta = uploadedData.file || uploadedData;
@@ -380,7 +522,6 @@ async function uploadFileToGemini(apiKey, file, mimeType) {
     throw new Error("Resposta incompleta da Files API do Gemini.");
   }
 
-  // Aguarda o arquivo ficar pronto (ACTIVE)
   const startedAt = Date.now();
   while (fileMeta.state && String(fileMeta.state).toUpperCase() !== "ACTIVE") {
     if (String(fileMeta.state).toUpperCase() === "FAILED") {
@@ -390,8 +531,7 @@ async function uploadFileToGemini(apiKey, file, mimeType) {
       throw new Error("Tempo limite excedido aguardando o processamento do arquivo.");
     }
 
-    loadingTitle.textContent = "Processando mídia...";
-    loadingSubtitle.textContent = "Aguardando o Gemini preparar o arquivo para análise.";
+    loadingDetail.textContent = "Processando mídia na nuvem do Gemini...";
     await new Promise((r) => setTimeout(r, 2500));
 
     const pollRes = await fetch(`${GEMINI_API_BASE}/v1beta/${fileMeta.name}`, {
@@ -462,16 +602,22 @@ function handleFileSelected(file) {
     audioPlayer.src = state.objectUrl;
   }
 
-  dropzone.classList.add("hidden");
+  filePickerPrompt.classList.add("hidden");
   fileLoadedCard.classList.remove("hidden");
-  resultsSection.classList.add("hidden");
 
-  bestMomentsBtn.disabled = false;
-  heroHint.textContent = 'Clique em "Best Moments" para encontrar os melhores cortes automaticamente';
+  stageTitle.textContent = "Arquivo pronto";
+  stageSubtitle.textContent = 'Clique no botão azul "BEST MOMENTS" para analisar';
+  switchTab("input");
 }
 
 async function analyzeAudio() {
-  if (!state.file || state.isAnalyzing) return;
+  if (state.isAnalyzing) return;
+
+  // Se o usuário clicar no grande botão azul antes de escolher arquivo, abre o seletor diretamente
+  if (!state.file) {
+    fileInput.click();
+    return;
+  }
 
   const apiKey = getApiKey();
   if (!apiKey) {
@@ -484,8 +630,12 @@ async function analyzeAudio() {
   state.isAnalyzing = true;
   bestMomentsBtn.disabled = true;
   changeFileBtn.disabled = true;
-  resultsSection.classList.add("hidden");
-  loadingPanel.classList.remove("hidden");
+  dialWrapper.classList.add("analyzing");
+  dialLabel.textContent = "ANALISANDO...";
+  stageTitle.textContent = "Analisando áudio...";
+  stageSubtitle.textContent = "Identificando os melhores momentos para corte";
+  loadingDetail.classList.remove("hidden");
+  startPulseMeters();
 
   let uploadedFileName = null;
 
@@ -495,8 +645,7 @@ async function analyzeAudio() {
     let mediaPart;
 
     if (state.file.size <= INLINE_MAX_BYTES) {
-      loadingTitle.textContent = "Preparando seu arquivo...";
-      loadingSubtitle.textContent = "Lendo mídia localmente no navegador.";
+      loadingDetail.textContent = "Preparando mídia no navegador...";
       const base64Data = await fileToBase64(state.file);
       mediaPart = {
         type: mediaType,
@@ -513,8 +662,7 @@ async function analyzeAudio() {
       };
     }
 
-    loadingTitle.textContent = "Ouvindo e identificando os melhores cortes...";
-    loadingSubtitle.textContent = "A IA está analisando falas marcantes e calculando os horários (MM:SS).";
+    loadingDetail.textContent = "Ouvindo e marcando os horários exatos (MM:SS)...";
 
     const response = await fetch(`${GEMINI_API_BASE}/v1beta/interactions`, {
       method: "POST",
@@ -558,20 +706,29 @@ async function analyzeAudio() {
     state.selectedIndices = new Set(state.moments.map((_, i) => i));
 
     summaryText.textContent = data.resumo_geral || "Análise concluída.";
-    renderMoments();
+    outputCountBadge.textContent = String(state.moments.length);
+    outputCountBadge.classList.toggle("hidden", state.moments.length === 0);
 
-    resultsSection.classList.remove("hidden");
-    resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    stageTitle.textContent = `${state.moments.length} momentos encontrados`;
+    stageSubtitle.textContent = "Confira e exporte na aba Output";
+
+    renderMoments();
+    switchTab("output");
     showToast(`${state.moments.length} melhores momentos encontrados!`);
   } catch (err) {
+    stageTitle.textContent = "Arquivo pronto";
+    stageSubtitle.textContent = 'Corrija o aviso abaixo e clique em "BEST MOMENTS"';
     showError(err.message || "Erro inesperado durante a análise.");
   } finally {
     if (uploadedFileName) {
       deleteGeminiFile(apiKey, uploadedFileName);
     }
     state.isAnalyzing = false;
-    loadingPanel.classList.add("hidden");
-    bestMomentsBtn.disabled = !state.file;
+    stopPulseMeters();
+    dialWrapper.classList.remove("analyzing");
+    dialLabel.textContent = "BEST MOMENTS";
+    loadingDetail.classList.add("hidden");
+    bestMomentsBtn.disabled = false;
     changeFileBtn.disabled = false;
   }
 }
@@ -595,7 +752,7 @@ function playMomentClip(index) {
 
   player.currentTime = startSec;
   player.play().catch(() => {
-    showToast("Clique no botão Play do player acima para iniciar o áudio.");
+    showToast("Clique no player na aba Input para iniciar a reprodução.");
   });
 
   playingClipLabel.textContent = `Ouvindo: ${momento.titulo} (${momento.inicio} → ${momento.fim})`;
@@ -705,7 +862,6 @@ function buildPremiereCsv(momentos) {
     ]);
   }
 
-  // UTF-8 com BOM para acentuação correta no Windows e Premiere Pro
   return "\ufeff" + rows.map((row) => row.map(csvEscape).join(",")).join("\r\n");
 }
 
@@ -777,8 +933,9 @@ function openFfmpegModal() {
   ffmpegModal.classList.remove("hidden");
 }
 
-// Pausar automaticamente ao chegar no fim do trecho selecionado
-function bindPlayerTimeUpdate(player) {
+// Eventos dos players (pausa no fim do trecho + medidores em tempo real)
+function bindPlayerEvents(player) {
+  player.addEventListener("play", () => attachLiveAudioMeter(player));
   player.addEventListener("timeupdate", () => {
     if (
       state.clipEndSeconds !== null &&
@@ -789,10 +946,23 @@ function bindPlayerTimeUpdate(player) {
   });
 }
 
-bindPlayerTimeUpdate(audioPlayer);
-bindPlayerTimeUpdate(videoPlayer);
+bindPlayerEvents(audioPlayer);
+bindPlayerEvents(videoPlayer);
 
-// Modal da chave Gemini
+// Navegação de abas
+tabInput.addEventListener("click", () => switchTab("input"));
+tabOutput.addEventListener("click", () => switchTab("output"));
+goToInputBtn.addEventListener("click", () => switchTab("input"));
+
+// Help modal
+tabHelp.addEventListener("click", () => helpModal.classList.remove("hidden"));
+closeHelpModalBtn.addEventListener("click", () => helpModal.classList.add("hidden"));
+okHelpBtn.addEventListener("click", () => helpModal.classList.add("hidden"));
+helpModal.addEventListener("click", (e) => {
+  if (e.target === helpModal) helpModal.classList.add("hidden");
+});
+
+// Settings / Chave Gemini modal
 apiKeyPill.addEventListener("click", () => openApiKeyModal(false));
 closeApiKeyModalBtn.addEventListener("click", closeApiKeyModal);
 cancelApiKeyBtn.addEventListener("click", closeApiKeyModal);
@@ -829,22 +999,16 @@ clearApiKeyBtn.addEventListener("click", () => {
   showToast("Chave removida deste navegador.");
 });
 
-// Eventos de drag-and-drop e seleção de arquivo
-dropzone.addEventListener("click", () => fileInput.click());
-dropzone.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
-    fileInput.click();
-  }
-});
-
+// Drag-and-drop na janela inteira + seleção de arquivo
 dropzone.addEventListener("dragover", (e) => {
   e.preventDefault();
   dropzone.classList.add("drag-over");
 });
 
-dropzone.addEventListener("dragleave", () => {
-  dropzone.classList.remove("drag-over");
+dropzone.addEventListener("dragleave", (e) => {
+  if (!dropzone.contains(e.relatedTarget)) {
+    dropzone.classList.remove("drag-over");
+  }
 });
 
 dropzone.addEventListener("drop", (e) => {
@@ -856,15 +1020,16 @@ dropzone.addEventListener("drop", (e) => {
   }
 });
 
+chooseFileBtn.addEventListener("click", () => fileInput.click());
+changeFileBtn.addEventListener("click", () => {
+  fileInput.value = "";
+  fileInput.click();
+});
+
 fileInput.addEventListener("change", () => {
   if (fileInput.files?.[0]) {
     handleFileSelected(fileInput.files[0]);
   }
-});
-
-changeFileBtn.addEventListener("click", () => {
-  fileInput.value = "";
-  fileInput.click();
 });
 
 stopClipBtn.addEventListener("click", stopClipPlayback);
@@ -912,5 +1077,6 @@ saveFfmpegBtn.addEventListener("click", async () => {
   }
 });
 
-// Inicializa o status da chave Gemini ao abrir o app
+// Inicialização
+initLedMeters();
 updateApiKeyPill();

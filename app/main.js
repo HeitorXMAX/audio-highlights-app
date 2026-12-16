@@ -8,7 +8,7 @@ function createWindow() {
     height: 780,
     minWidth: 840,
     minHeight: 620,
-    backgroundColor: "#0d0f14",
+    backgroundColor: "#eef2f6",
     autoHideMenuBar: true,
     title: "Audio Highlights — Best Moments",
     webPreferences: {
