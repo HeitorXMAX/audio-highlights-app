@@ -1,6 +1,12 @@
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com";
-const GEMINI_MODEL = "gemini-4-hydrogen";
+const MODEL_FALLBACK_CHAIN = [
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-3.1-flash-lite",
+];
 const API_KEY_STORAGE = "audio_highlights_gemini_api_key";
+const MODEL_STORAGE = "audio_highlights_gemini_model";
 const INLINE_MAX_BYTES = 14 * 1024 * 1024;
 const LED_SEGMENTS = 18;
 
@@ -144,6 +150,7 @@ const exportFfmpegBtn = document.getElementById("export-ffmpeg-btn");
 // Modais
 const apiKeyModal = document.getElementById("api-key-modal");
 const apiKeyInput = document.getElementById("api-key-input");
+const modelSelect = document.getElementById("model-select");
 const closeApiKeyModalBtn = document.getElementById("close-api-key-modal-btn");
 const cancelApiKeyBtn = document.getElementById("cancel-api-key-btn");
 const saveApiKeyBtn = document.getElementById("save-api-key-btn");
@@ -332,10 +339,37 @@ function updateApiKeyPill() {
     : "Configurar chave da API do Google Gemini";
 }
 
+function getPreferredModel() {
+  try {
+    return (localStorage.getItem(MODEL_STORAGE) || "auto").trim() || "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function setPreferredModel(value) {
+  try {
+    localStorage.setItem(MODEL_STORAGE, value || "auto");
+  } catch {
+    // Ignora caso storage esteja bloqueado
+  }
+}
+
+function getCandidateModels() {
+  const pref = getPreferredModel();
+  if (pref === "auto") {
+    return [...MODEL_FALLBACK_CHAIN];
+  }
+  return [pref, ...MODEL_FALLBACK_CHAIN.filter((m) => m !== pref)];
+}
+
 function openApiKeyModal(autoAnalyzeOnSave = false) {
   state.pendingAnalyzeAfterKey = autoAnalyzeOnSave;
   const current = getApiKey();
   apiKeyInput.value = current;
+  if (modelSelect) {
+    modelSelect.value = getPreferredModel();
+  }
   clearApiKeyBtn.classList.toggle("hidden", !current);
   apiKeyModal.classList.remove("hidden");
   setTimeout(() => apiKeyInput.focus(), 50);
@@ -449,6 +483,69 @@ function extractApiError(payload, fallbackMessage) {
   if (payload?.error?.message) return payload.error.message;
   if (typeof payload?.detail === "string") return payload.detail;
   return fallbackMessage;
+}
+
+function isRetryableModelError(status, message) {
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  return /high demand|overload|unavailable|resource exhausted|capacity|try again|rate limit/i.test(
+    String(message || "")
+  );
+}
+
+async function requestGeminiAnalysisWithFallback(apiKey, mediaPart) {
+  const modelsToTry = getCandidateModels();
+  let lastError = null;
+
+  for (let idx = 0; idx < modelsToTry.length; idx++) {
+    const model = modelsToTry[idx];
+    loadingDetail.textContent =
+      idx === 0
+        ? `Ouvindo e marcando os horários exatos (${model})...`
+        : `Modelo anterior com alta demanda — tentando ${model}...`;
+
+    const response = await fetch(`${GEMINI_API_BASE}/v1/interactions`, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        input: [
+          { type: "text", text: ANALYSIS_PROMPT },
+          mediaPart,
+        ],
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: ANALYSIS_RESPONSE_SCHEMA,
+        },
+      }),
+    });
+
+    const interaction = await response.json().catch(() => ({}));
+    if (response.ok) {
+      return { interaction, model };
+    }
+
+    const apiMsg = extractApiError(interaction, "Erro ao analisar o arquivo na API do Gemini.");
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`Chave da API inválida ou sem permissão: ${apiMsg}`);
+    }
+
+    lastError = new Error(apiMsg);
+    const hasNext = idx < modelsToTry.length - 1;
+    if (hasNext && (isRetryableModelError(response.status, apiMsg) || response.status === 404)) {
+      await new Promise((r) => setTimeout(r, 700));
+      continue;
+    }
+
+    throw lastError;
+  }
+
+  throw lastError || new Error("Todos os modelos estão com alta demanda no momento. Tente novamente em alguns segundos.");
 }
 
 function extractOutputTextFromInteraction(interaction) {
@@ -670,36 +767,10 @@ async function analyzeAudio() {
       };
     }
 
-    loadingDetail.textContent = "Ouvindo e marcando os horários exatos (MM:SS)...";
-
-    const response = await fetch(`${GEMINI_API_BASE}/v1/interactions`, {
-      method: "POST",
-      headers: {
-        "x-goog-api-key": apiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: GEMINI_MODEL,
-        input: [
-          { type: "text", text: ANALYSIS_PROMPT },
-          mediaPart,
-        ],
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: ANALYSIS_RESPONSE_SCHEMA,
-        },
-      }),
-    });
-
-    const interaction = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const apiMsg = extractApiError(interaction, "Erro ao analisar o arquivo na API do Gemini.");
-      if (response.status === 400 || response.status === 401 || response.status === 403) {
-        throw new Error(`Chave da API inválida ou sem permissão: ${apiMsg}`);
-      }
-      throw new Error(apiMsg);
-    }
+    const { interaction, model: usedModel } = await requestGeminiAnalysisWithFallback(
+      apiKey,
+      mediaPart
+    );
 
     const rawText = extractOutputTextFromInteraction(interaction);
     if (!rawText) {
@@ -717,11 +788,11 @@ async function analyzeAudio() {
     outputCountBadge.classList.toggle("hidden", state.moments.length === 0);
 
     stageTitle.textContent = `${state.moments.length} momentos encontrados`;
-    stageSubtitle.textContent = "Confira e exporte na aba Output";
+    stageSubtitle.textContent = `Analisado com ${usedModel} — confira na aba Output`;
 
     renderMoments();
     switchTab("output");
-    showToast(`${state.moments.length} melhores momentos encontrados!`);
+    showToast(`${state.moments.length} melhores momentos encontrados! (${usedModel})`);
   } catch (err) {
     stageTitle.textContent = "Arquivo pronto";
     stageSubtitle.textContent = 'Corrija o aviso abaixo e clique em "BEST MOMENTS"';
@@ -986,8 +1057,11 @@ saveApiKeyBtn.addEventListener("click", () => {
   }
   const shouldAnalyze = state.pendingAnalyzeAfterKey;
   setApiKey(val);
+  if (modelSelect) {
+    setPreferredModel(modelSelect.value);
+  }
   closeApiKeyModal();
-  showToast("Chave Gemini salva neste navegador!");
+  showToast("Configurações salvas neste navegador!");
   if (shouldAnalyze && state.file) {
     analyzeAudio();
   }
