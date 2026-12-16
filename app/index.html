@@ -8,7 +8,7 @@
       content="default-src 'self'; connect-src https://generativelanguage.googleapis.com https://*.googleapis.com; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self';"
     />
     <title>Audio Highlights — Best Moments</title>
-    <link rel="stylesheet" href="styles.css?v=5" />
+    <link rel="stylesheet" href="styles.css?v=6" />
   </head>
   <body>
     <div class="viewport">
@@ -248,6 +248,16 @@
             placeholder="AIza..."
             autocomplete="off"
           />
+
+          <label for="model-select" class="input-label" style="margin-top: 6px;">Modelo de análise</label>
+          <select id="model-select" class="text-input">
+            <option value="auto">Automático (troca sozinho se houver alta demanda)</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (mais rápido)</option>
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (equilibrado)</option>
+            <option value="gemini-4-neon">Gemini 4 Neon (alta precisão)</option>
+            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite (leve)</option>
+          </select>
+
           <p class="field-hint">
             Ainda não tem uma chave?
             <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="external-link">
@@ -315,6 +325,6 @@
     <!-- Notificação rápida (Toast) -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script src="renderer.js?v=5"></script>
+    <script src="renderer.js?v=6"></script>
   </body>
 </html>
