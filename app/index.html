@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src http://localhost:8000 http://127.0.0.1:8000; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>Audio Highlights — Best Moments</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Cabeçalho minimalista -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="4" y1="10" x2="4" y2="14"></line>
+              <line x1="8" y1="6" x2="8" y2="18"></line>
+              <line x1="12" y1="3" x2="12" y2="21"></line>
+              <line x1="16" y1="7" x2="16" y2="17"></line>
+              <line x1="20" y1="10" x2="20" y2="14"></line>
+            </svg>
+          </div>
+          <div>
+            <h1>Audio Highlights</h1>
+            <p class="subtitle">Encontre cortes prontos para o Adobe Premiere Pro</p>
+          </div>
+        </div>
+
+        <button id="status-pill" class="status-pill status-checking" type="button" title="Clique para verificar conexão com o servidor local">
+          <span class="status-dot"></span>
+          <span id="status-text">Conectando...</span>
+        </button>
+      </header>
+
+      <main class="content">
+        <!-- Painel de seleção de arquivo e botão principal -->
+        <section class="panel upload-panel">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Selecionar ou arrastar arquivo de áudio ou vídeo">
+            <input
+              id="file-input"
+              type="file"
+              accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.mp4,.mov,.mkv,.webm"
+              hidden
+            />
+
+            <div class="dropzone-empty" id="dropzone-empty">
+              <div class="upload-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+              </div>
+              <h2>Arraste seu áudio ou vídeo aqui</h2>
+              <p>ou <span class="link-highlight">clique para escolher no computador</span></p>
+              <span class="formats-hint">MP3, WAV, M4A, MP4, MOV, MKV ou WEBM</span>
+            </div>
+          </div>
+
+          <!-- Arquivo carregado + Player integrado -->
+          <div id="file-loaded-card" class="file-loaded-card hidden">
+            <div class="file-header">
+              <div class="file-info">
+                <span class="file-badge" id="file-type-badge">ÁUDIO</span>
+                <div class="file-meta">
+                  <strong id="file-name">arquivo.mp3</strong>
+                  <span id="file-size">0 MB</span>
+                </div>
+              </div>
+              <button id="change-file-btn" class="btn-ghost" type="button">Trocar arquivo</button>
+            </div>
+
+            <div class="player-box">
+              <audio id="audio-player" class="media-player hidden" controls></audio>
+              <video id="video-player" class="media-player video-preview hidden" controls></video>
+              <div id="playing-clip-banner" class="playing-clip-banner hidden">
+                <span class="pulse-dot"></span>
+                <span id="playing-clip-label">Ouvindo trecho...</span>
+                <button id="stop-clip-btn" class="btn-link" type="button">Parar</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Botão principal destacado -->
+          <div class="hero-action">
+            <button id="best-moments-btn" class="btn-best-moments" type="button" disabled>
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+              </svg>
+              <span>Best Moments</span>
+            </button>
+            <p class="hero-hint" id="hero-hint">Escolha um arquivo acima para liberar a análise automática</p>
+          </div>
+
+          <!-- Alerta de erro amigável -->
+          <div id="error-banner" class="error-banner hidden" role="alert">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+            <span id="error-message"></span>
+          </div>
+        </section>
+
+        <!-- Estado de carregamento -->
+        <section id="loading-panel" class="panel loading-panel hidden" aria-live="polite">
+          <div class="equalizer" aria-hidden="true">
+            <span></span>
+            <span></span>
+            <span></span>
+            <span></span>
+            <span></span>
+          </div>
+          <h3 id="loading-title">Analisando seu arquivo...</h3>
+          <p id="loading-subtitle">Enviando áudio para a IA identificar os melhores cortes.</p>
+        </section>
+
+        <!-- Resultados encontrados -->
+        <section id="results-section" class="results-section hidden">
+          <!-- Resumo Geral -->
+          <div class="panel summary-card">
+            <div class="section-eyebrow">Resumo geral</div>
+            <p id="summary-text" class="summary-text"></p>
+          </div>
+
+          <!-- Lista de Melhores Momentos -->
+          <div class="panel moments-panel">
+            <div class="moments-header">
+              <div>
+                <h2>Melhores Momentos</h2>
+                <p id="selection-counter" class="muted-text">0 selecionados</p>
+              </div>
+              <div class="selection-actions">
+                <button id="select-all-btn" class="btn-ghost" type="button">Selecionar todos</button>
+                <button id="deselect-all-btn" class="btn-ghost" type="button">Limpar seleção</button>
+              </div>
+            </div>
+
+            <ul id="moments-list" class="moments-list"></ul>
+          </div>
+
+          <!-- Barra de exportação -->
+          <div class="export-bar">
+            <div class="export-info">
+              <strong id="export-count-label">Pronto para exportar</strong>
+              <span>Importe o CSV direto no painel de Marcadores do Premiere Pro</span>
+            </div>
+            <div class="export-buttons">
+              <button id="export-ffmpeg-btn" class="btn-secondary" type="button">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" y1="19" x2="20" y2="19"></line>
+                </svg>
+                <span>Comandos FFmpeg</span>
+              </button>
+              <button id="export-csv-btn" class="btn-primary-export" type="button">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Exportar para Premiere Pro (.CSV)</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Modal de Comandos FFmpeg -->
+    <div id="ffmpeg-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ffmpeg-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h3 id="ffmpeg-modal-title">Comandos FFmpeg para recortar trechos</h3>
+            <p class="muted-text">Execute no terminal na mesma pasta do arquivo original</p>
+          </div>
+          <button id="close-modal-btn" class="btn-icon" type="button" aria-label="Fechar janela">✕</button>
+        </div>
+
+        <pre id="ffmpeg-code" class="code-block"></pre>
+
+        <div class="modal-actions">
+          <button id="copy-ffmpeg-btn" class="btn-secondary" type="button">Copiar comandos</button>
+          <button id="save-ffmpeg-btn" class="btn-primary-export" type="button">Salvar script (.txt)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Notificação rápida (Toast) -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>

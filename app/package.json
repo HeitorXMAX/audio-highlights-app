@@ -1,0 +1,12 @@
+{
+  "name": "audio-highlights-app",
+  "version": "1.0.0",
+  "description": "Interface desktop intuitiva para encontrar os melhores momentos em áudios e vídeos e exportar marcadores para o Adobe Premiere Pro.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

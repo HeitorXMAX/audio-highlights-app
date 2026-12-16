@@ -1,0 +1,14 @@
+# Python
+backend/.env
+backend/.venv/
+backend/__pycache__/
+*.pyc
+
+# Node / Electron
+app/node_modules/
+app/dist/
+app/out/
+
+# Sistema
+.DS_Store
+Thumbs.db
